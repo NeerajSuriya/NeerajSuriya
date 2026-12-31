@@ -39,9 +39,17 @@ if token:
         if sha not in seen:
             seen.add(sha); messages.append(message)
     p=Path('studio.svg')
+    if not messages:
+        raise RuntimeError('No commit messages fetched')
     lines=iter(messages[:7]+['']*7)
-    s=re.sub(r'(<text x="311" y="\d+">).*?(</text>)',lambda m:m[1]+esc(next(lines)[:29])+m[2],p.read_text())
-    p.write_text(s)
+    def replace_line(m):
+        message=next(lines)
+        return m[1]+esc('> '+message[:27] if message else '')+m[2]
+    updated,count=re.subn(r'(<text\b(?=[^>]*\bx="311")(?=[^>]*\by="(?:118|134|150|166|182|198|214)")[^>]*>).*?(</text>)',replace_line,p.read_text(),flags=re.S)
+    if count != 7:
+        raise RuntimeError(f'Expected 7 monitor rows, found {count}')
+    p.write_text(updated)
+    print(f'Updated {count} SVG monitor rows; first commit: {messages[0]!r}')
     print(f'Commits: {commits}; PRs: {prs}; stars: {sum(r["stargazers_count"] for r in repos)}; monitor messages: {min(len(messages),7)}')
 
 rect(0,0,800,125); txt(24,30,'> ABOUT',16,'#68bd72'); txt(24,65,user,25); txt(24,88,(profile.get('bio') or 'Developer. Working on cafetch right now.')[:95],13); txt(24,110,f"{profile.get('followers','—')} followers · {profile.get('public_repos','—')} repositories",11,'#88919e')
