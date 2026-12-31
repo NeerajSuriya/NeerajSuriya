@@ -1,34 +1,60 @@
-import os, json, urllib.request, html, datetime
+import os, json, urllib.request, urllib.error, urllib.parse, html, datetime, re
 from pathlib import Path
 user='neerajsuriya'
 token=os.environ.get('GH_TOKEN','')
 def api(url, data=None):
     headers={'User-Agent':'pixel-profile','Accept':'application/vnd.github+json'}
     if token: headers['Authorization']='Bearer '+token
-    return json.load(urllib.request.urlopen(urllib.request.Request(url,data=json.dumps(data).encode() if data else None,headers=headers)))
-def esc(s): return html.escape(str(s or ''))
+    return json.load(urllib.request.urlopen(urllib.request.Request(url,data=json.dumps(data).encode() if data else None,headers=headers), timeout=30))
+def esc(s): return html.escape(str(s if s is not None else ''))
 parts=['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 570" font-family="monospace">']
 def rect(x,y,w,h,c='#171c24'): parts.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="8" fill="{c}"/>')
 def txt(x,y,s,size=14,c='#dce2ea'): parts.append(f'<text x="{x}" y="{y}" font-size="{size}" fill="{c}">{esc(s)}</text>')
 profile={}; repos=[]; days=[]; commits=prs=None; messages=[]
 if token:
     profile=api('https://api.github.com/users/'+user)
-    repos=api('https://api.github.com/users/'+user+'/repos?sort=pushed&per_page=100')
+    for page in range(1, 1000):
+        batch=api(f'https://api.github.com/users/{user}/repos?sort=pushed&per_page=100&page={page}')
+        repos.extend(batch)
+        if len(batch)<100: break
     q='query($login:String!){user(login:$login){contributionsCollection{totalCommitContributions totalPullRequestContributions contributionCalendar{weeks{contributionDays{date contributionCount}}}}}}'
     result=api('https://api.github.com/graphql',{'query':q,'variables':{'login':user}})['data']['user']['contributionsCollection']
     commits=result['totalCommitContributions']; prs=result['totalPullRequestContributions']; days=[d for w in result['contributionCalendar']['weeks'] for d in w['contributionDays']]
-    events=api('https://api.github.com/users/'+user+'/events/public?per_page=100')
-    for event in events:
-        if event['type']=='PushEvent':
-            for commit in event['payload'].get('commits',[]): messages.append(commit['message'].splitlines()[0])
-    if messages:
-        p=Path('studio.svg'); import re
-        s=p.read_text(); s=re.sub(r'(<text x="311" y="\d+">).*?(</text>)',lambda m:m[1]+esc(messages.pop(0)[:29])+m[2] if messages else m[0],s); p.write_text(s)
+    # Fetch actual commit messages from public repositories, excluding bot updates.
+    recent=[]
+    for repo in repos:
+        if repo.get('fork'): continue
+        name=repo['full_name']
+        try:
+            url=f'https://api.github.com/repos/{name}/commits?author={urllib.parse.quote(user)}&per_page=7'
+            for item in api(url):
+                commit=item['commit']
+                message=commit['message'].splitlines()[0] if commit['message'] else '(no message)'
+                recent.append((commit['author']['date'],item['sha'],message))
+        except urllib.error.HTTPError as e:
+            if e.code not in (403,404,409): raise
+            print(f'Commit lookup skipped: {name} (HTTP {e.code})')
+    seen=set()
+    for date,sha,message in sorted(recent,reverse=True):
+        if sha not in seen:
+            seen.add(sha); messages.append(message)
+    p=Path('studio.svg')
+    lines=iter(messages[:7]+['']*7)
+    s=re.sub(r'(<text x="311" y="\d+">).*?(</text>)',lambda m:m[1]+esc(next(lines)[:29])+m[2],p.read_text())
+    p.write_text(s)
+    print(f'Commits: {commits}; PRs: {prs}; stars: {sum(r["stargazers_count"] for r in repos)}; monitor messages: {min(len(messages),7)}')
+
 rect(0,0,800,125); txt(24,30,'> ABOUT',16,'#68bd72'); txt(24,65,user,25); txt(24,88,(profile.get('bio') or 'Developer. Working on cafetch right now.')[:95],13); txt(24,110,f"{profile.get('followers','—')} followers · {profile.get('public_repos','—')} repositories",11,'#88919e')
 rect(0,137,800,65)
 best=run=0
 for d in days:
     run=run+1 if d['contributionCount'] else 0; best=max(best,run)
+# A zero-contribution day today does not break yesterday's streak yet.
+if days and not days[-1]['contributionCount']:
+    run=0
+    for d in reversed(days[:-1]):
+        if not d['contributionCount']: break
+        run+=1
 for i,(v,l) in enumerate([(commits,'COMMITS'),(prs,'PULL REQS'),(sum(r['stargazers_count'] for r in repos) if token else None,'STARS'),(best if token else None,'BEST STREAK')]):
     txt(24+i*200,165,v if v is not None else '—',25); txt(24+i*200,188,l,12,'#88919e')
 txt(0,232,'> PROJECTS',21,'#68bd72')
